@@ -1,0 +1,31 @@
+# dependencies
+node_modules
+
+# build output
+.next
+dist
+target
+
+# typescript
+*.tsbuildinfo
+
+# logs
+logs
+*.log
+npm-debug.log
+pnpm-debug.log*
+yarn-error.log
+
+# environment
+.env
+.env*.local
+.env.build
+
+# editor / OS
+.vscode
+.idea
+.DS_Store
+
+# misc
+.cache
+coverage
