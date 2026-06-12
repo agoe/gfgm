@@ -5,6 +5,7 @@ import { member, organization, type OrgRole, type PlatformRole } from "@/db/sche
 
 export type Actor = {
   id: string;
+  email: string;
   platformRole: PlatformRole | null;
   activeOrg: {
     id: string;

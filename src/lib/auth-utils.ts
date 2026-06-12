@@ -23,6 +23,7 @@ export async function getActor(req: NextRequest): Promise<Actor | null> {
   const [u] = await db
     .select({
       id: user.id,
+      email: user.email,
       platformRole: user.platformRole,
       organizationId: user.organizationId,
     })
@@ -59,6 +60,7 @@ export async function getActor(req: NextRequest): Promise<Actor | null> {
 
   return {
     id: u.id,
+    email: u.email,
     platformRole: u.platformRole,
     activeOrg,
   };

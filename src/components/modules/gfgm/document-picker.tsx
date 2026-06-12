@@ -8,8 +8,17 @@
  * Designed to be COPIED into other modules' component trees rather than
  * imported across module boundaries (ESLint enforces no cross-module imports).
  * Keep the contract — props, fetch URLs — stable so copies stay in sync.
+ *
+ * Sync behaviour with DocMan:
+ *   - "Remove" → DELETEs the doc in DocMan, then clears the link
+ *   - "Replace" (upload over existing) → on successful upload, DELETEs the OLD doc
+ *   - If the DELETE call fails for any reason, the LINK is still cleared/replaced
+ *     locally (DocMan orphan is the lesser problem vs. broken UI state)
+ *
+ * The DocMan UI deep-link comes back from the metadata endpoint as `docmanUrl`,
+ * so the picker doesn't need to know DOCMAN_BASE_URL itself.
  */
-import { FileText, Trash2, Upload } from "lucide-react";
+import { ExternalLink, FileText, Trash2, Upload } from "lucide-react";
 import { useRef, useState } from "react";
 import { toast } from "sonner";
 import useSWR from "swr";
@@ -29,6 +38,8 @@ export type DocumentSummary = {
   mimeType: string;
   sizeBytes: string;
   createdAt: string;
+  /** Optional: deep link into DocMan's UI (added by GFGM proxy). */
+  docmanUrl?: string | null;
 };
 
 type Props = {
@@ -45,6 +56,22 @@ type Props = {
 };
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json());
+
+/** Fire-and-forget DocMan delete. Logs on failure, never throws. */
+async function tryDeleteRemote(id: string): Promise<void> {
+  try {
+    const res = await fetch(`/api/modules/docman/documents/${id}`, {
+      method: "DELETE",
+    });
+    if (!res.ok && res.status !== 404) {
+      console.warn(
+        `DocMan delete returned ${res.status} for doc ${id} — leaving orphan in DocMan.`,
+      );
+    }
+  } catch (err) {
+    console.warn(`DocMan delete failed for doc ${id}:`, err);
+  }
+}
 
 export function DocumentPicker({
   kind,
@@ -68,6 +95,7 @@ export function DocumentPicker({
   async function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
     const f = e.target.files?.[0];
     if (!f) return;
+    const previousId = value;
     setBusy(true);
     try {
       const form = new FormData();
@@ -85,7 +113,9 @@ export function DocumentPicker({
         if (res.status === 403) {
           toast.error(data.detail || "Keine Berechtigung");
         } else if (res.status === 413) {
-          toast.error("Datei zu groß (max. 10 MB).");
+          toast.error("Datei zu groß (max. 20 MB).");
+        } else if (res.status === 415) {
+          toast.error(data.detail || "Dateityp nicht erlaubt.");
         } else {
           toast.error(data.detail || `Upload fehlgeschlagen (${res.status}).`);
         }
@@ -96,14 +126,23 @@ export function DocumentPicker({
       onChange(json.document.id, json.document);
       setTitle("");
       setDocDate("");
+      // Replace flow: now that the new upload succeeded, drop the previous
+      // doc on DocMan. If this fails we orphan but the UI is correct.
+      if (previousId && previousId !== json.document.id) {
+        tryDeleteRemote(previousId); // fire-and-forget
+      }
     } finally {
       setBusy(false);
       if (fileRef.current) fileRef.current.value = "";
     }
   }
 
-  function clear() {
-    onChange(null, null);
+  async function clear() {
+    const id = value;
+    onChange(null, null); // optimistic — clear UI before the network call
+    if (id) {
+      await tryDeleteRemote(id);
+    }
   }
 
   return (
@@ -125,15 +164,29 @@ export function DocumentPicker({
             )}
             <span className="text-muted-foreground">· {current.filename}</span>
           </a>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            onClick={clear}
-            title="Verknüpfung entfernen"
-          >
-            <Trash2 />
-          </Button>
+          <div className="flex items-center gap-0.5">
+            {current.docmanUrl && (
+              <a
+                href={current.docmanUrl}
+                target="_blank"
+                rel="noreferrer"
+                title="In DocMan öffnen"
+                aria-label="In DocMan öffnen"
+                className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
+              >
+                <ExternalLink className="size-3.5" />
+              </a>
+            )}
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              onClick={clear}
+              title="Verknüpfung entfernen und Datei in DocMan löschen"
+            >
+              <Trash2 />
+            </Button>
+          </div>
         </div>
       ) : (
         <div className="space-y-2 rounded-md border border-dashed border-border p-2.5">
@@ -159,7 +212,7 @@ export function DocumentPicker({
           </div>
           <div className="flex items-center justify-between">
             <span className="text-xs/relaxed text-muted-foreground">
-              {helperText || "PDF oder Bilddatei, max. 10 MB."}
+              {helperText || "PDF, max. 20 MB."}
             </span>
             <Button
               type="button"
@@ -174,7 +227,7 @@ export function DocumentPicker({
               ref={fileRef}
               type="file"
               hidden
-              accept="application/pdf,image/*"
+              accept="application/pdf"
               onChange={handleFileChange}
             />
           </div>

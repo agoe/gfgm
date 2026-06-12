@@ -1,46 +1,24 @@
-import { NextResponse, type NextRequest } from "next/server";
+/**
+ * Upload proxy. Browser sends multipart form to GFGM, GFGM forwards to
+ * DocMan with the API key injected.
+ *
+ * The browser only ever talks to /api/modules/docman/*. The DocMan URL,
+ * the API key, and the org slug all live server-side.
+ *
+ * SDB uploads are tenant-scoped: an active org is required (we pass its
+ * slug to DocMan as X-DocMan-Org-Slug). An email is also required for
+ * audit on the DocMan side. We narrow both explicitly after the
+ * permission guard, since `requirePermission` doesn't guarantee them.
+ */
+import { NextRequest, NextResponse } from "next/server";
 
-import { DOCUMENT_KINDS, type DocumentKind } from "@/db/schema";
 import { requirePermission } from "@/lib/auth-utils";
 import {
-  createDocument,
-  listDocuments,
-} from "@/lib/modules/docman/document-service";
+  DocmanError,
+  uploadDocument,
+} from "@/lib/modules/docman/docman-client";
 
 export const runtime = "nodejs";
-
-// Soft cap to keep prototype out of OOM territory. Adjust as needed.
-const MAX_UPLOAD_BYTES = 10 * 1024 * 1024; // 10 MB
-
-function isDocumentKind(s: string): s is DocumentKind {
-  return (DOCUMENT_KINDS as readonly string[]).includes(s);
-}
-
-export async function GET(req: NextRequest) {
-  const { actor, org, error } = await requirePermission(
-    req,
-    "document",
-    "read",
-  );
-  if (error) return error;
-  void actor;
-
-  const url = new URL(req.url);
-  const kindParam = url.searchParams.get("kind");
-  const subjectId = url.searchParams.get("subjectId");
-
-  if (kindParam !== null && !isDocumentKind(kindParam)) {
-    return NextResponse.json({ error: "invalid_kind" }, { status: 400 });
-  }
-
-  const docs = await listDocuments({
-    organizationId: org.id,
-    kind: kindParam ?? undefined,
-    subjectId: subjectId ?? undefined,
-  });
-
-  return NextResponse.json({ documents: docs });
-}
 
 export async function POST(req: NextRequest) {
   const { actor, org, error } = await requirePermission(
@@ -50,68 +28,73 @@ export async function POST(req: NextRequest) {
   );
   if (error) return error;
 
+  // Document uploads are tenant-scoped — we need a slug for X-DocMan-Org-Slug
+  // and an email for DocMan's audit log. Narrow both explicitly.
+  if (!org) {
+    return NextResponse.json(
+      {
+        error: "org_required",
+        detail: "Active organization required to upload documents.",
+      },
+      { status: 400 },
+    );
+  }
+  if (!actor?.email) {
+    return NextResponse.json(
+      {
+        error: "email_required",
+        detail: "User email required for audit.",
+      },
+      { status: 400 },
+    );
+  }
+
   let form: FormData;
   try {
     form = await req.formData();
   } catch {
-    return NextResponse.json(
-      { error: "invalid_form", detail: "Expected multipart/form-data" },
-      { status: 400 },
-    );
+    return NextResponse.json({ error: "invalid_form" }, { status: 400 });
   }
 
   const file = form.get("file");
   if (!(file instanceof File)) {
-    return NextResponse.json(
-      { error: "missing_file", detail: "Field 'file' is required" },
-      { status: 400 },
-    );
-  }
-  if (file.size > MAX_UPLOAD_BYTES) {
-    return NextResponse.json(
-      { error: "too_large", detail: `Max ${MAX_UPLOAD_BYTES} bytes` },
-      { status: 413 },
-    );
+    return NextResponse.json({ error: "missing_file" }, { status: 400 });
   }
 
-  const kindRaw = (form.get("kind") as string | null) ?? "generic";
-  if (!isDocumentKind(kindRaw)) {
-    return NextResponse.json({ error: "invalid_kind" }, { status: 400 });
-  }
+  const kind = (form.get("kind") as string | null) ?? "gefahrstoff_sdb";
+  const subjectId = (form.get("subjectId") as string | null) ?? null;
+  const titleRaw = (form.get("title") as string | null)?.trim();
+  const title = titleRaw && titleRaw.length > 0 ? titleRaw : file.name;
+  const documentDate = (form.get("documentDate") as string | null) ?? null;
 
-  const title =
-    (form.get("title") as string | null)?.trim() || file.name || "Dokument";
-  const description = (form.get("description") as string | null) || null;
-  const documentDate = (form.get("documentDate") as string | null) || null;
-  const subjectId = (form.get("subjectId") as string | null) || null;
-
-  if (documentDate && !/^\d{4}-\d{2}-\d{2}$/.test(documentDate)) {
-    return NextResponse.json(
-      { error: "invalid_document_date", detail: "Expected yyyy-mm-dd" },
-      { status: 400 },
-    );
-  }
-
-  const buffer = Buffer.from(await file.arrayBuffer());
+  const data = Buffer.from(await file.arrayBuffer());
 
   try {
-    const doc = await createDocument({
-      organizationId: org.id,
-      kind: kindRaw,
+    const doc = await uploadDocument({
+      orgSlug: org.slug,
+      kind,
       subjectId,
       title,
-      description,
       documentDate,
       filename: file.name,
       mimeType: file.type || "application/octet-stream",
-      data: buffer,
-      uploadedBy: actor.id,
+      data,
+      uploadedByEmail: actor.email,
     });
     return NextResponse.json({ document: doc }, { status: 201 });
   } catch (err) {
-    return NextResponse.json(
-      { error: "upload_failed", detail: (err as Error).message },
-      { status: 500 },
-    );
+    if (err instanceof DocmanError) {
+      // Map DocMan's status to GFGM's response status.
+      //  401 → 502: DocMan rejecting our API key is a GFGM misconfig, not a user error.
+      //  404 → 502: shouldn't happen on upload — same reasoning.
+      //  413/415/400 → forward as-is, these are actionable for the user.
+      const fwd =
+        err.status === 401 || err.status === 404 ? 502 : err.status;
+      return NextResponse.json(
+        { error: err.code, detail: err.detail },
+        { status: fwd },
+      );
+    }
+    return NextResponse.json({ error: "upload_failed" }, { status: 502 });
   }
 }
