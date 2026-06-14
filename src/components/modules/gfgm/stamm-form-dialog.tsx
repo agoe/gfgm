@@ -6,6 +6,10 @@
  * Platform-admin only — the API enforces this, but the page that mounts
  * this dialog also gates the entry points.
  *
+ * Layout: shadcn `<Field>` family for accessible field rendering + error
+ * surfacing. Section grouping uses plain <section> + <h3> (not <FieldSet>),
+ * to avoid the grey separator-bar overlap on section headings.
+ *
  * Validation: runs the SAME Zod schema (GefahrstoffStammInputSchema) that
  * the server uses, before the request is sent. Issues are mapped per-field
  * and rendered with shadcn <FieldError>. The server still validates and
@@ -15,6 +19,10 @@ import { X } from "lucide-react";
 import { useRef, useState } from "react";
 import { toast } from "sonner";
 
+import {
+  GhsPictogram,
+  pictogramLabel,
+} from "@/components/modules/gfgm/ghs-pictogram";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -25,15 +33,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import {
-  Field,
-  FieldError,
-  FieldGroup,
-  FieldLabel,
-  FieldLegend,
-  FieldSeparator,
-  FieldSet,
-} from "@/components/ui/field";
+import { Field, FieldError, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import {
   Select,
@@ -42,10 +42,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import {
-  GhsPictogram,
-  pictogramLabel,
-} from "@/components/modules/gfgm/ghs-pictogram";
 import {
   GHS_PIKTOGRAMME,
   SIGNALWORT_VALUES,
@@ -242,223 +238,221 @@ function StammFormBody({ onOpenChange, editing, onSaved }: Props) {
         </DialogDescription>
       </DialogHeader>
 
-      <div className="max-h-[70vh] space-y-4 overflow-y-auto px-1 py-2">
-        <FieldSet>
-          <FieldLegend variant="label">Identifikation</FieldLegend>
-          <FieldGroup>
-            <Field data-invalid={!!errors.bezeichnung}>
-              <FieldLabel htmlFor="stamm-bezeichnung">Bezeichnung *</FieldLabel>
+      <div className="max-h-[70vh] space-y-6 overflow-y-auto px-1 py-2">
+        {/* ──────────────────────────── Section 1: Identifikation */}
+        <section className="space-y-3">
+          <h3 className="text-sm font-semibold text-foreground">
+            Identifikation
+          </h3>
+          <Field data-invalid={!!errors.bezeichnung}>
+            <FieldLabel htmlFor="stamm-bezeichnung">Bezeichnung *</FieldLabel>
+            <Input
+              id="stamm-bezeichnung"
+              value={form.bezeichnung}
+              onChange={(e) =>
+                setForm((f) => ({ ...f, bezeichnung: e.target.value }))
+              }
+              placeholder="z. B. Aceton"
+              aria-invalid={!!errors.bezeichnung}
+            />
+            <FieldError errors={errors.bezeichnung} />
+          </Field>
+          <div className="grid grid-cols-2 gap-3">
+            <Field data-invalid={!!errors.casNummer}>
+              <FieldLabel htmlFor="stamm-cas">CAS-Nummer</FieldLabel>
               <Input
-                id="stamm-bezeichnung"
-                value={form.bezeichnung}
+                id="stamm-cas"
+                value={form.casNummer}
                 onChange={(e) =>
-                  setForm((f) => ({ ...f, bezeichnung: e.target.value }))
+                  setForm((f) => ({ ...f, casNummer: e.target.value }))
                 }
-                placeholder="z. B. Aceton"
-                aria-invalid={!!errors.bezeichnung}
+                placeholder="z. B. 67-64-1"
+                aria-invalid={!!errors.casNummer}
               />
-              <FieldError errors={errors.bezeichnung} />
+              <FieldError errors={errors.casNummer} />
             </Field>
-            <div className="grid grid-cols-2 gap-3">
-              <Field data-invalid={!!errors.casNummer}>
-                <FieldLabel htmlFor="stamm-cas">CAS-Nummer</FieldLabel>
-                <Input
-                  id="stamm-cas"
-                  value={form.casNummer}
-                  onChange={(e) =>
-                    setForm((f) => ({ ...f, casNummer: e.target.value }))
-                  }
-                  placeholder="z. B. 67-64-1"
-                  aria-invalid={!!errors.casNummer}
-                />
-                <FieldError errors={errors.casNummer} />
-              </Field>
-              <Field data-invalid={!!errors.egNummer}>
-                <FieldLabel htmlFor="stamm-eg">EG-Nummer</FieldLabel>
-                <Input
-                  id="stamm-eg"
-                  value={form.egNummer}
-                  onChange={(e) =>
-                    setForm((f) => ({ ...f, egNummer: e.target.value }))
-                  }
-                  placeholder="z. B. 200-662-2"
-                  aria-invalid={!!errors.egNummer}
-                />
-                <FieldError errors={errors.egNummer} />
-              </Field>
+            <Field data-invalid={!!errors.egNummer}>
+              <FieldLabel htmlFor="stamm-eg">EG-Nummer</FieldLabel>
+              <Input
+                id="stamm-eg"
+                value={form.egNummer}
+                onChange={(e) =>
+                  setForm((f) => ({ ...f, egNummer: e.target.value }))
+                }
+                placeholder="z. B. 200-662-2"
+                aria-invalid={!!errors.egNummer}
+              />
+              <FieldError errors={errors.egNummer} />
+            </Field>
+          </div>
+        </section>
+
+        {/* ──────────────────────────── Section 2: Einstufung */}
+        <section className="space-y-3">
+          <h3 className="text-sm font-semibold text-foreground">Einstufung</h3>
+          <Field data-invalid={!!errors.piktogramme}>
+            <FieldLabel>Gefahrenpiktogramme</FieldLabel>
+            <div className="grid grid-cols-9 gap-1.5">
+              {GHS_PIKTOGRAMME.map((code) => {
+                const active = form.piktogramme.includes(code);
+                return (
+                  <button
+                    type="button"
+                    key={code}
+                    onClick={() => togglePiktogramm(code)}
+                    title={pictogramLabel(code)}
+                    className={
+                      "flex flex-col items-center gap-0.5 rounded-md border p-1 transition-colors " +
+                      (active
+                        ? "border-primary bg-primary/10"
+                        : "border-border bg-input/20 opacity-60 hover:opacity-100")
+                    }
+                  >
+                    <GhsPictogram code={code} size={32} />
+                    <span className="text-[0.625rem] font-medium">{code}</span>
+                  </button>
+                );
+              })}
             </div>
-          </FieldGroup>
-        </FieldSet>
+            <FieldError errors={errors.piktogramme} />
+          </Field>
 
-        <FieldSeparator />
-
-        <FieldSet>
-          <FieldLegend variant="label">Einstufung</FieldLegend>
-          <FieldGroup>
-            <Field data-invalid={!!errors.piktogramme}>
-              <FieldLabel>Gefahrenpiktogramme</FieldLabel>
-              <div className="grid grid-cols-9 gap-1.5">
-                {GHS_PIKTOGRAMME.map((code) => {
-                  const active = form.piktogramme.includes(code);
-                  return (
-                    <button
-                      type="button"
-                      key={code}
-                      onClick={() => togglePiktogramm(code)}
-                      title={pictogramLabel(code)}
-                      className={
-                        "flex flex-col items-center gap-0.5 rounded-md border p-1 transition-colors " +
-                        (active
-                          ? "border-primary bg-primary/10"
-                          : "border-border bg-input/20 opacity-60 hover:opacity-100")
-                      }
-                    >
-                      <GhsPictogram code={code} size={32} />
-                      <span className="text-[0.625rem] font-medium">{code}</span>
-                    </button>
-                  );
-                })}
-              </div>
-              <FieldError errors={errors.piktogramme} />
+          <div className="grid grid-cols-2 gap-3">
+            <Field data-invalid={!!errors.signalwort}>
+              <FieldLabel htmlFor="stamm-signalwort">Signalwort</FieldLabel>
+              <Select
+                value={form.signalwort || "_none"}
+                onValueChange={(v) =>
+                  setForm((f) => ({
+                    ...f,
+                    signalwort: v === "_none" ? "" : (v as Signalwort),
+                  }))
+                }
+              >
+                <SelectTrigger id="stamm-signalwort" className="w-full">
+                  <SelectValue>
+                    {(v: string) =>
+                      v === "_none" || !v ? "— keins —" : v
+                    }
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="_none">— keins —</SelectItem>
+                  {SIGNALWORT_VALUES.map((s) => (
+                    <SelectItem key={s} value={s}>
+                      {s}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <FieldError errors={errors.signalwort} />
             </Field>
+            <Field data-invalid={!!errors.gefahrenklassen}>
+              <FieldLabel htmlFor="stamm-gefahrenklassen">
+                Gefahrenklassen / -kategorien
+              </FieldLabel>
+              <Input
+                id="stamm-gefahrenklassen"
+                value={form.gefahrenklassen}
+                onChange={(e) =>
+                  setForm((f) => ({
+                    ...f,
+                    gefahrenklassen: e.target.value,
+                  }))
+                }
+                placeholder="z. B. Flam. Liq. 2; Eye Irrit. 2"
+                aria-invalid={!!errors.gefahrenklassen}
+              />
+              <FieldError errors={errors.gefahrenklassen} />
+            </Field>
+          </div>
 
-            <div className="grid grid-cols-2 gap-3">
-              <Field data-invalid={!!errors.signalwort}>
-                <FieldLabel htmlFor="stamm-signalwort">Signalwort</FieldLabel>
-                <Select
-                  value={form.signalwort || "_none"}
-                  onValueChange={(v) =>
-                    setForm((f) => ({
-                      ...f,
-                      signalwort: v === "_none" ? "" : (v as Signalwort),
-                    }))
-                  }
+          <Field data-invalid={!!errors.hSaetze}>
+            <FieldLabel htmlFor="stamm-h-input">H-Sätze</FieldLabel>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {form.hSaetze.map((code) => (
+                <Badge
+                  key={code}
+                  variant="secondary"
+                  className="gap-1 py-0.5 pr-1"
                 >
-                  <SelectTrigger id="stamm-signalwort" className="w-full">
-                    <SelectValue>
-                      {(v: string) =>
-                        v === "_none" || !v ? "— keins —" : v
-                      }
-                    </SelectValue>
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="_none">— keins —</SelectItem>
-                    {SIGNALWORT_VALUES.map((s) => (
-                      <SelectItem key={s} value={s}>
-                        {s}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-                <FieldError errors={errors.signalwort} />
-              </Field>
-              <Field data-invalid={!!errors.gefahrenklassen}>
-                <FieldLabel htmlFor="stamm-gefahrenklassen">
-                  Gefahrenklassen / -kategorien
-                </FieldLabel>
-                <Input
-                  id="stamm-gefahrenklassen"
-                  value={form.gefahrenklassen}
-                  onChange={(e) =>
-                    setForm((f) => ({
-                      ...f,
-                      gefahrenklassen: e.target.value,
-                    }))
+                  {code}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setForm((f) => ({
+                        ...f,
+                        hSaetze: f.hSaetze.filter((c) => c !== code),
+                      }))
+                    }
+                    className="rounded-sm hover:bg-muted-foreground/20"
+                  >
+                    <X className="size-2.5" />
+                  </button>
+                </Badge>
+              ))}
+              <Input
+                id="stamm-h-input"
+                ref={hRef}
+                className="h-6 w-28"
+                placeholder="H225"
+                value={hInput}
+                onChange={(e) => setHInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === ",") {
+                    e.preventDefault();
+                    addHSatz();
                   }
-                  placeholder="z. B. Flam. Liq. 2; Eye Irrit. 2"
-                  aria-invalid={!!errors.gefahrenklassen}
-                />
-                <FieldError errors={errors.gefahrenklassen} />
-              </Field>
+                }}
+                onBlur={addHSatz}
+              />
             </div>
+            <FieldError errors={errors.hSaetze} />
+          </Field>
 
-            <Field data-invalid={!!errors.hSaetze}>
-              <FieldLabel htmlFor="stamm-h-input">H-Sätze</FieldLabel>
-              <div className="flex flex-wrap items-center gap-1.5">
-                {form.hSaetze.map((code) => (
-                  <Badge
-                    key={code}
-                    variant="secondary"
-                    className="gap-1 py-0.5 pr-1"
-                  >
-                    {code}
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setForm((f) => ({
-                          ...f,
-                          hSaetze: f.hSaetze.filter((c) => c !== code),
-                        }))
-                      }
-                      className="rounded-sm hover:bg-muted-foreground/20"
-                    >
-                      <X className="size-2.5" />
-                    </button>
-                  </Badge>
-                ))}
-                <Input
-                  id="stamm-h-input"
-                  ref={hRef}
-                  className="h-6 w-28"
-                  placeholder="H225"
-                  value={hInput}
-                  onChange={(e) => setHInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === ",") {
-                      e.preventDefault();
-                      addHSatz();
+          <Field data-invalid={!!errors.pSaetze}>
+            <FieldLabel htmlFor="stamm-p-input">P-Sätze</FieldLabel>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {form.pSaetze.map((code) => (
+                <Badge
+                  key={code}
+                  variant="secondary"
+                  className="gap-1 py-0.5 pr-1"
+                >
+                  {code}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setForm((f) => ({
+                        ...f,
+                        pSaetze: f.pSaetze.filter((c) => c !== code),
+                      }))
                     }
-                  }}
-                  onBlur={addHSatz}
-                />
-              </div>
-              <FieldError errors={errors.hSaetze} />
-            </Field>
-
-            <Field data-invalid={!!errors.pSaetze}>
-              <FieldLabel htmlFor="stamm-p-input">P-Sätze</FieldLabel>
-              <div className="flex flex-wrap items-center gap-1.5">
-                {form.pSaetze.map((code) => (
-                  <Badge
-                    key={code}
-                    variant="secondary"
-                    className="gap-1 py-0.5 pr-1"
+                    className="rounded-sm hover:bg-muted-foreground/20"
                   >
-                    {code}
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setForm((f) => ({
-                          ...f,
-                          pSaetze: f.pSaetze.filter((c) => c !== code),
-                        }))
-                      }
-                      className="rounded-sm hover:bg-muted-foreground/20"
-                    >
-                      <X className="size-2.5" />
-                    </button>
-                  </Badge>
-                ))}
-                <Input
-                  id="stamm-p-input"
-                  ref={pRef}
-                  className="h-6 w-32"
-                  placeholder="P210 oder P301+P310"
-                  value={pInput}
-                  onChange={(e) => setPInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === ",") {
-                      e.preventDefault();
-                      addPSatz();
-                    }
-                  }}
-                  onBlur={addPSatz}
-                />
-              </div>
-              <FieldError errors={errors.pSaetze} />
-            </Field>
-          </FieldGroup>
-        </FieldSet>
+                    <X className="size-2.5" />
+                  </button>
+                </Badge>
+              ))}
+              <Input
+                id="stamm-p-input"
+                ref={pRef}
+                className="h-6 w-32"
+                placeholder="P210 oder P301+P310"
+                value={pInput}
+                onChange={(e) => setPInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === ",") {
+                    e.preventDefault();
+                    addPSatz();
+                  }
+                }}
+                onBlur={addPSatz}
+              />
+            </div>
+            <FieldError errors={errors.pSaetze} />
+          </Field>
+        </section>
       </div>
 
       <DialogFooter>

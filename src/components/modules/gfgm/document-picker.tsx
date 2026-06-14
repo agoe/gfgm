@@ -1,31 +1,40 @@
 "use client";
 
 /**
- * DocumentPicker — generic uploader/picker for DocMan documents of a given
- * `kind`. Shows the currently-linked document (if any) and lets the user
- * either upload a new file or remove the link.
+ * DocumentPicker — eager-persisting uploader for DocMan documents.
+ *
+ * IMPORTANT — behavior change vs. the previous version:
+ *
+ *   Upload and clear are now PERSISTED IMMEDIATELY via the `onPersist`
+ *   callback. They no longer wait for the parent form's "Speichern" click.
+ *   Rationale: if the user closes the form or cancels after uploading, we
+ *   must NOT leave an orphan in DocMan with no Gefahrstoff referring to it.
+ *
+ *   The picker is generic — it doesn't know about Gefahrstoff. The parent
+ *   provides `onPersist(newDocumentId | null)` which writes the change to
+ *   the parent's backing record (e.g. PATCH .../gefahrstoffe/:id/sdb).
+ *   If `onPersist` throws, the picker cleans up the just-uploaded doc in
+ *   DocMan (no orphans on persistence failure).
+ *
+ * Validation rules:
+ *   - Title and Stand (Datum) are REQUIRED before upload is allowed.
+ *   - Upload/clear are blocked when the parent sets `disabled=true`.
+ *   - Upload/clear are blocked when `subjectId` is null (no record yet).
+ *   - Delete shows a confirmation dialog via `useConfirm()`.
  *
  * Designed to be COPIED into other modules' component trees rather than
  * imported across module boundaries (ESLint enforces no cross-module imports).
- * Keep the contract — props, fetch URLs — stable so copies stay in sync.
- *
- * Sync behaviour with DocMan:
- *   - "Remove" → DELETEs the doc in DocMan, then clears the link
- *   - "Replace" (upload over existing) → on successful upload, DELETEs the OLD doc
- *   - If the DELETE call fails for any reason, the LINK is still cleared/replaced
- *     locally (DocMan orphan is the lesser problem vs. broken UI state)
- *
- * The DocMan UI deep-link comes back from the metadata endpoint as `docmanUrl`,
- * so the picker doesn't need to know DOCMAN_BASE_URL itself.
  */
-import { ExternalLink, FileText, Trash2, Upload } from "lucide-react";
+import { ExternalLink, FileText, Lock, Trash2, Upload } from "lucide-react";
 import { useRef, useState } from "react";
 import { toast } from "sonner";
 import useSWR from "swr";
 
+import { useConfirm } from "@/components/core/confirm-dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { cn } from "@/lib/utils";
 
 export type DocumentSummary = {
   id: string;
@@ -45,13 +54,29 @@ export type DocumentSummary = {
 type Props = {
   /** Document kind tag, e.g. "gefahrstoff_sdb" */
   kind: string;
-  /** ID of the owning module's record (e.g. gefahrstoff.id), or null for unattached uploads */
+  /**
+   * ID of the owning record (e.g. gefahrstoff.id). Null = no saved record
+   * yet → picker shows a disabled state with an explanatory message.
+   */
   subjectId: string | null;
-  /** Currently-selected document id, or null */
+  /** Currently-linked document id, or null. */
   value: string | null;
-  /** Called when the selection changes (new upload OR cleared) */
-  onChange: (documentId: string | null, doc: DocumentSummary | null) => void;
-  /** Optional helper text */
+  /**
+   * Called AFTER successful upload OR clear, to persist the change to the
+   * caller's backing record. Picker passes the NEW document id (or null
+   * for clear). Must THROW on persistence failure — picker will then
+   * clean up the just-uploaded doc in DocMan.
+   */
+  onPersist: (newDocumentId: string | null) => Promise<void>;
+  /**
+   * Set to true when the parent form is in an invalid state (missing
+   * required fields, etc.). Picker disables upload + clear with the
+   * reason shown inline.
+   */
+  disabled?: boolean;
+  /** Shown to the user when the picker is disabled. */
+  disabledReason?: string;
+  /** Helper text shown in the empty state. */
   helperText?: string;
 };
 
@@ -77,94 +102,167 @@ export function DocumentPicker({
   kind,
   subjectId,
   value,
-  onChange,
+  onPersist,
+  disabled,
+  disabledReason,
   helperText,
 }: Props) {
   const fileRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [docDate, setDocDate] = useState("");
   const [title, setTitle] = useState("");
+  const [showValidation, setShowValidation] = useState(false);
+  const confirm = useConfirm();
 
-  // Fetch single document metadata when a value is set
   const { data: docData } = useSWR<{ document: DocumentSummary | null }>(
     value ? `/api/modules/docman/documents/${value}` : null,
     fetcher,
   );
   const current = docData?.document ?? null;
 
-  async function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
+  // Combine the two block sources. subjectId=null is a hard block (no record
+  // to persist to). `disabled` is a soft block from the parent (form invalid).
+  const hardBlocked = !subjectId;
+  const blocked = hardBlocked || !!disabled;
+  const blockedReason =
+    hardBlocked
+      ? "Erst Gefahrstoff speichern, dann SDB hochladen."
+      : disabledReason;
+
+  async function handleFileSelect(e: React.ChangeEvent<HTMLInputElement>) {
     const f = e.target.files?.[0];
     if (!f) return;
-    const previousId = value;
+
+    // Defensive — should never trigger since the button is disabled, but
+    // guard against drag-drop bypass or programmatic clicks.
+    if (blocked) {
+      if (fileRef.current) fileRef.current.value = "";
+      toast.error(blockedReason || "Aktion derzeit nicht möglich.");
+      return;
+    }
+    if (!title.trim() || !docDate) {
+      setShowValidation(true);
+      toast.error("Bitte Titel und Stand ausfüllen.");
+      if (fileRef.current) fileRef.current.value = "";
+      return;
+    }
+
     setBusy(true);
     try {
+      // 1. Upload to DocMan
       const form = new FormData();
       form.append("file", f);
       form.append("kind", kind);
       if (subjectId) form.append("subjectId", subjectId);
-      if (title.trim()) form.append("title", title.trim());
-      if (docDate) form.append("documentDate", docDate);
+      form.append("title", title.trim());
+      form.append("documentDate", docDate);
+
       const res = await fetch("/api/modules/docman/documents", {
         method: "POST",
         body: form,
       });
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
-        if (res.status === 403) {
-          toast.error(data.detail || "Keine Berechtigung");
-        } else if (res.status === 413) {
-          toast.error("Datei zu groß (max. 20 MB).");
-        } else if (res.status === 415) {
-          toast.error(data.detail || "Dateityp nicht erlaubt.");
-        } else {
-          toast.error(data.detail || `Upload fehlgeschlagen (${res.status}).`);
-        }
+        if (res.status === 403) toast.error(data.detail || "Keine Berechtigung");
+        else if (res.status === 413) toast.error("Datei zu groß (max. 20 MB).");
+        else if (res.status === 415) toast.error(data.detail || "Dateityp nicht erlaubt.");
+        else toast.error(data.detail || `Upload fehlgeschlagen (${res.status}).`);
         return;
       }
       const json = (await res.json()) as { document: DocumentSummary };
-      toast.success("Hochgeladen.");
-      onChange(json.document.id, json.document);
+      const newId = json.document.id;
+
+      // 2. Persist via parent. If this fails, the just-uploaded doc is an
+      // orphan — clean it up so we don't leak files into DocMan.
+      try {
+        await onPersist(newId);
+      } catch (err) {
+        console.warn("onPersist failed after upload; cleaning up DocMan doc:", err);
+        await tryDeleteRemote(newId);
+        toast.error("Speichern fehlgeschlagen. Datei wurde wieder gelöscht.");
+        return;
+      }
+
+      // 3. Replace flow: the OLD doc (if any) is now unreferenced. Delete
+      // fire-and-forget — failure is harmless (orphan, console warning).
+      const oldId = value;
+      if (oldId && oldId !== newId) {
+        tryDeleteRemote(oldId);
+      }
+
+      toast.success("SDB hochgeladen und gespeichert.");
       setTitle("");
       setDocDate("");
-      // Replace flow: now that the new upload succeeded, drop the previous
-      // doc on DocMan. If this fails we orphan but the UI is correct.
-      if (previousId && previousId !== json.document.id) {
-        tryDeleteRemote(previousId); // fire-and-forget
-      }
+      setShowValidation(false);
     } finally {
       setBusy(false);
       if (fileRef.current) fileRef.current.value = "";
     }
   }
 
-  async function clear() {
-    const id = value;
-    onChange(null, null); // optimistic — clear UI before the network call
-    if (id) {
-      await tryDeleteRemote(id);
+  async function handleClear() {
+    if (busy || blocked) {
+      if (blocked) toast.error(blockedReason || "Aktion derzeit nicht möglich.");
+      return;
+    }
+
+    const ok = await confirm({
+      title: "SDB entfernen?",
+      description:
+        "Die Datei wird auch in DocMan gelöscht. Diese Aktion kann nicht rückgängig gemacht werden.",
+      confirmLabel: "Entfernen",
+      cancelLabel: "Abbrechen",
+      variant: "destructive",
+    });
+    if (!ok) return;
+
+    const oldId = value;
+    setBusy(true);
+    try {
+      // 1. Persist sdbId = null via parent. If this fails, the doc stays
+      // referenced and we DON'T delete from DocMan (consistent state).
+      try {
+        await onPersist(null);
+      } catch (err) {
+        console.warn("onPersist failed on clear:", err);
+        toast.error("Entfernen fehlgeschlagen.");
+        return;
+      }
+
+      // 2. Persist succeeded → drop the doc in DocMan. Fire-and-forget.
+      if (oldId) {
+        tryDeleteRemote(oldId);
+      }
+      toast.success("SDB entfernt.");
+    } finally {
+      setBusy(false);
     }
   }
 
-  return (
-    <div className="space-y-2">
-      {current ? (
-        <div className="flex items-center justify-between rounded-md border border-border bg-input/20 px-2.5 py-1.5">
+  // --- linked state -----------------------------------------------------
+
+  if (current) {
+    return (
+      <div className="space-y-2">
+        <div className="flex items-center justify-between gap-2 rounded-md border border-border bg-input/20 px-2.5 py-1.5">
           <a
             href={`/api/modules/docman/documents/${current.id}?download=1`}
             target="_blank"
             rel="noreferrer"
-            className="flex items-center gap-2 text-xs/relaxed hover:underline"
+            className="flex min-w-0 items-center gap-2 text-xs/relaxed hover:underline"
           >
-            <FileText className="size-3.5 text-muted-foreground" />
-            <span className="font-medium">{current.title}</span>
+            <FileText className="size-3.5 flex-shrink-0 text-muted-foreground" />
+            <span className="truncate font-medium">{current.title}</span>
             {current.documentDate && (
-              <span className="text-muted-foreground">
+              <span className="flex-shrink-0 text-muted-foreground">
                 · Stand {current.documentDate}
               </span>
             )}
-            <span className="text-muted-foreground">· {current.filename}</span>
+            <span className="truncate text-muted-foreground">
+              · {current.filename}
+            </span>
           </a>
-          <div className="flex items-center gap-0.5">
+          <div className="flex flex-shrink-0 items-center gap-0.5">
             {current.docmanUrl && (
               <a
                 href={current.docmanUrl}
@@ -181,58 +279,99 @@ export function DocumentPicker({
               type="button"
               variant="ghost"
               size="icon-sm"
-              onClick={clear}
-              title="Verknüpfung entfernen und Datei in DocMan löschen"
+              onClick={handleClear}
+              disabled={busy || blocked}
+              title={blocked ? blockedReason : "SDB entfernen (löscht auch in DocMan)"}
             >
               <Trash2 />
             </Button>
           </div>
         </div>
-      ) : (
-        <div className="space-y-2 rounded-md border border-dashed border-border p-2.5">
-          <div className="grid grid-cols-2 gap-2">
-            <div className="space-y-1">
-              <Label className="text-[0.6875rem]">Titel (optional)</Label>
-              <Input
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                placeholder="z. B. SDB Aceton"
-                disabled={busy}
-              />
-            </div>
-            <div className="space-y-1">
-              <Label className="text-[0.6875rem]">Stand (Datum)</Label>
-              <Input
-                type="date"
-                value={docDate}
-                onChange={(e) => setDocDate(e.target.value)}
-                disabled={busy}
-              />
-            </div>
+        {blocked && blockedReason && (
+          <p className="flex items-center gap-1 text-[0.6875rem] text-muted-foreground">
+            <Lock className="size-3" />
+            {blockedReason}
+          </p>
+        )}
+      </div>
+    );
+  }
+
+  // --- empty state ------------------------------------------------------
+
+  const titleInvalid = showValidation && !title.trim();
+  const dateInvalid = showValidation && !docDate;
+  const canUpload =
+    !blocked && !busy && title.trim().length > 0 && docDate.length > 0;
+
+  return (
+    <div className="space-y-2">
+      <div
+        className={cn(
+          "space-y-2 rounded-md p-2.5",
+          blocked
+            ? "border border-border bg-muted/30"
+            : "border border-dashed border-border",
+        )}
+      >
+        <div className="grid grid-cols-2 gap-2">
+          <div className="space-y-1">
+            <Label className="text-[0.6875rem]">
+              Titel <span className="text-destructive">*</span>
+            </Label>
+            <Input
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder="z. B. SDB Aceton"
+              disabled={busy || blocked}
+              aria-invalid={titleInvalid}
+              className={cn(titleInvalid && "border-destructive")}
+            />
           </div>
-          <div className="flex items-center justify-between">
-            <span className="text-xs/relaxed text-muted-foreground">
-              {helperText || "PDF, max. 20 MB."}
-            </span>
-            <Button
-              type="button"
-              size="sm"
-              onClick={() => fileRef.current?.click()}
-              disabled={busy}
-            >
-              <Upload />
-              {busy ? "Lädt …" : "Datei hochladen"}
-            </Button>
-            <input
-              ref={fileRef}
-              type="file"
-              hidden
-              accept="application/pdf"
-              onChange={handleFileChange}
+          <div className="space-y-1">
+            <Label className="text-[0.6875rem]">
+              Stand <span className="text-destructive">*</span>
+            </Label>
+            <Input
+              type="date"
+              value={docDate}
+              onChange={(e) => setDocDate(e.target.value)}
+              disabled={busy || blocked}
+              aria-invalid={dateInvalid}
+              className={cn(dateInvalid && "border-destructive")}
             />
           </div>
         </div>
-      )}
+        <div className="flex items-center justify-between gap-2">
+          <span className="flex items-center gap-1 text-xs/relaxed text-muted-foreground">
+            {blocked && blockedReason ? (
+              <>
+                <Lock className="size-3" />
+                {blockedReason}
+              </>
+            ) : (
+              helperText || "PDF, max. 20 MB."
+            )}
+          </span>
+          <Button
+            type="button"
+            size="sm"
+            onClick={() => fileRef.current?.click()}
+            disabled={!canUpload}
+            title={canUpload ? undefined : "Titel und Stand ausfüllen"}
+          >
+            <Upload />
+            {busy ? "Lädt …" : "Datei hochladen"}
+          </Button>
+          <input
+            ref={fileRef}
+            type="file"
+            hidden
+            accept="application/pdf"
+            onChange={handleFileSelect}
+          />
+        </div>
+      </div>
     </div>
   );
 }
